@@ -413,7 +413,9 @@ function paper(){
 const atlas=paper(),nightU={value:0}
 const stripU={value:Array.from({length:8},()=>new T.Vector3())},dimU={value:1},floorU={value:0}
 const sourceV=`attribute vec4 illum;attribute vec4 pigment;varying vec4 L;varying vec4 C;varying vec3 P;varying vec3 N;varying vec2 V;
-void main(){L=illum;C=pigment;P=position;N=normal;V=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`
+// Moving parts: P and N follow the part, Q and M keep the wood grain fixed to it.
+uniform vec3 origin;varying vec3 Q;varying vec3 M;
+void main(){L=illum;C=pigment;P=(modelMatrix*vec4(position,1.)).xyz;N=mat3(modelMatrix)*normal;Q=position+origin;M=normal;V=uv;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`
 const sourceF=`uniform float night;uniform sampler2D atlas;uniform float op;
 uniform vec3 strips[8];
 uniform float dimmer;
@@ -464,16 +466,16 @@ vec3 contour(vec3 p){
  return light;
 }
 
-varying vec4 L;varying vec4 C;varying vec3 P;varying vec3 N;varying vec2 V;
+varying vec4 L;varying vec4 C;varying vec3 P;varying vec3 N;varying vec2 V;varying vec3 Q;varying vec3 M;
 void main(){
-vec3 n=normalize(N),e=normalize(cameraPosition-P);vec3 b=C.rgb;float t=floor(C.a+.1);if(t==13.)t=2.;float slot=t;
-vec2 uv=abs(n.y)>.65?P.xz:(abs(n.x)>.65?P.zy:P.xy);uv.y*=-1.;
+vec3 m=normalize(M);vec3 n=normalize(N),e=normalize(cameraPosition-P);vec3 b=C.rgb;float t=floor(C.a+.1);if(t>12.5)t=2.;float slot=t;
+vec2 uv=abs(m.y)>.65?Q.xz:(abs(m.x)>.65?Q.zy:Q.xy);uv.y*=-1.;
 if(t==10.){slot=0.;uv=uv.yx;}if(t<=4.||t==10.){uv/=slot==0.?vec2(65.,35.):slot==1.?vec2(104.,73.4):slot==3.?vec2(40.):slot==4.?vec2(30.):vec2(91.);}
 else uv=vec2(V.x,1.-V.y);
 if(t<=10.){
 vec2 q=(vec2(mod(slot,4.),floor(slot/4.))+.004+.992*fract(uv))*.25;
 vec3 pat=SAMPLE;b*=pat;
-if(C.a>12.5){
+if(C.a>12.5&&C.a<13.5){
  float v=abs(sin(uv.x*7.+uv.y*4.+.55*sin(uv.y*12.+uv.x*5.)+.075*sin(uv.x*72.+uv.y*40.)));
  b*=1.-.19*exp(-v*33.)-.09*exp(-v*6.);
 }
@@ -502,6 +504,16 @@ a=clamp(a,0.,1.45);a=min(a,vec3(.765))+.235*(1.-exp(-4.255*max(vec3(0.),a-.765))
 gl_FragColor=vec4(a,op);}`
 const interactiveMeshes=[],cabinetGroups=new Map();
 scene.add(new T.HemisphereLight(0xffeed9,0x443c32,2));
+function surface(j,origin=new T.Vector3()){
+ return new T.ShaderMaterial({vertexShader:sourceV,fragmentShader:sourceF.replace('SAMPLE',renderer.capabilities.isWebGL2?'textureGrad(atlas,q,clamp(.249*dFdx(uv),vec2(-.003),vec2(.003)),clamp(.249*dFdy(uv),vec2(-.003),vec2(.003))).rgb':'texture2D(atlas,q,-4.).rgb'),uniforms:{strips:stripU,dimmer:dimU,floorOnly:floorU,night:nightU,atlas:{value:atlas},op:{value:j===2?.095:1},origin:{value:origin}},side:T.DoubleSide,transparent:j===2,depthWrite:j!==2})
+}
+// Same shader as the rooms, so doors and cabinet fronts follow every light scene.
+function movingPart(g,info,illum,origin){
+ const n=g.attributes.position.count,pig=new Float32Array(4*n),lum=new Uint8Array(4*n)
+ for(let i=0;i<n;i++){pig.set(info,i*4);for(let q=0;q<4;q++)lum[i*4+q]=illum(i,q)}
+ g.setAttribute('pigment',new T.BufferAttribute(pig,4)).setAttribute('illum',new T.BufferAttribute(lum,4,true))
+ return new T.Mesh(g,surface(0,origin))
+}
 const raw=atob(LIGHT_DATA), layers=[[],[],[]]
 let l0=0
 for(let {m,g} of geom){let j=m.startsWith('c:')?1:m.startsWith('g:')?2:0
@@ -516,15 +528,15 @@ const rooms=layers.map((layer,j)=>{
  id=({h:0,p:1,s:2,t:3,w:4,code:5,dash:6,art:7,mirror:8,tv:9,v:10,e:11,f:12,g:12,c:12})[type]
  const {position,normal}=g.attributes,ct=position.count
  pos.set(position.array,off*3);nor.set(normal.array,off*3);if(g.attributes.uv)uv.set(g.attributes.uv.array,off*2);
- if(m==="s:ead9c2")id=13;let info=[(color>>16)/255,(color>>8&255)/255,(color&255)/255,id]
+ if(m==="s:ead9c2")id=13;if(m==="s:f6eddf")id=14;let info=[(color>>16)/255,(color>>8&255)/255,(color&255)/255,id]
  for(let i=0;i<ct;i++){pig.set(info,(i+off)*4);for(let q=0;q<4;q++)lum[(i+off)*4+q]=raw.charCodeAt(l+i*4+q)}
- if(g.userData.cabinet){const c=g.userData.cabinet;let pivot=cabinetGroups.get(c.key);if(!pivot){pivot=new T.Group();pivot.position.copy(c.hinge);pivot.userData={open:false};cabinetGroups.set(c.key,pivot);scene.add(pivot)}const mat=new T.MeshStandardMaterial({color:color,roughness:.48,metalness:.08});const obj=new T.Mesh(g.clone().translate(-c.hinge.x,-c.hinge.y,-c.hinge.z),mat);obj.userData={label:'Фасад шкафа',cabinetPivot:pivot};pivot.add(obj);interactiveMeshes.push(obj)}else for(let i of g.index.array)ind[ix++]=off+i;
+ if(g.userData.cabinet){const c=g.userData.cabinet;let pivot=cabinetGroups.get(c.key);if(!pivot){pivot=new T.Group();pivot.position.copy(c.hinge);pivot.userData={open:false};cabinetGroups.set(c.key,pivot);scene.add(pivot)}const obj=movingPart(g.clone().translate(-c.hinge.x,-c.hinge.y,-c.hinge.z),info,(i,q)=>raw.charCodeAt(l+i*4+q),c.hinge.clone());obj.userData={label:'Фасад шкафа',cabinetPivot:pivot};pivot.add(obj);interactiveMeshes.push(obj)}else for(let i of g.index.array)ind[ix++]=off+i;
  off+=ct;
  }
  let g=new T.BufferGeometry()
  for(let [k,d,r] of [['position',pos,3],['normal',nor,3],['uv',uv,2],['pigment',pig,4],['illum',lum,4]])g.setAttribute(k,new T.BufferAttribute(d,r,k==='illum'))
  g.setIndex(new T.BufferAttribute(ind,1));
- let mat=new T.ShaderMaterial({vertexShader:sourceV,fragmentShader:sourceF.replace('SAMPLE',renderer.capabilities.isWebGL2?'textureGrad(atlas,q,clamp(.249*dFdx(uv),vec2(-.003),vec2(.003)),clamp(.249*dFdy(uv),vec2(-.003),vec2(.003))).rgb':'texture2D(atlas,q,-4.).rgb'),uniforms:{strips:stripU,dimmer:dimU,floorOnly:floorU,night:nightU,atlas:{value:atlas},op:{value:j===2?.095:1}},side:T.DoubleSide,transparent:j===2,depthWrite:j!==2})
+ let mat=surface(j)
  let obj=new T.Mesh(g,mat);scene.add(obj);layer.length=0;return obj
 });geom.length=0
 // City exterior and sky, generated from one continuous cylindrical panorama
@@ -682,7 +694,7 @@ function tap(e){
  for(let r=0;r<62;r+=4)for(let k=0;k<16;k++){
  let a=X+Math.sin(k*pi/8)*r,b=Z+Math.cos(k*pi/8)*r;if(!free(a,b))continue
  let nearest=poses.map(([,x,z],i)=>[Math.hypot(a-x,b-z),i]).sort((a,b)=>a[0]-b[0])[0][1]
- jump(nearest);x=a;z=b;refresh();return}return}
+ jump(nearest);if(transition){({yaw,pitch}=transition.to);transition=null}x=a;z=b;refresh();return}return}
  let dx=hit.x-x,dz=hit.z-z,t=Math.min(145,Math.hypot(dx,dz)),l=Math.hypot(dx,dz)
  for(let r=1;r<t;r+=2)if(!free(x+dx*r/l,z+dz*r/l)){t=r-1;break}
  if(t>2)walkTo=[x+dx*t/l,z+dz*t/l]
@@ -869,9 +881,18 @@ window.updateFurniture=function(dt){
 // Optional tour controls, bundled into the standalone file.
 const upgradeStyle=document.createElement('style');upgradeStyle.textContent=`#upgradeToggle{position:absolute;right:24px;top:88px;padding:10px 16px;z-index:4}#upgradePanel{position:absolute;right:16px;top:140px;width:min(340px,calc(100vw - 32px));max-height:65vh;overflow:auto;padding:20px;z-index:6;background:#f8f5ed;color:#213b33;border-radius:16px}#upgradePanel label{display:block;margin:12px 0}#upgradePanel select,#upgradePanel button{padding:9px;border-radius:8px;background:#e5dfd3;color:#213b33;width:100%;margin:5px 0}body.present #bar,body.present .bottom,body.present #upgradeToggle,body.present #upgradePanel,body.present #lighting{display:none!important}#leavePresent{position:absolute;right:15px;top:15px;z-index:9;background:#182521db;padding:10px;border-radius:10px}#measureReadout{position:absolute;left:50%;top:100px;transform:translateX(-50%);background:#182521ed;padding:12px;border-radius:12px;max-width:90%;z-index:4} @media(max-width:680px){#upgradeToggle{right:12px;top:72px}#upgradePanel{top:120px}}`;document.head.append(upgradeStyle);
 document.body.insertAdjacentHTML('beforeend',`<button id="upgradeToggle" class="glass" aria-expanded="false">Возможности</button><section id="upgradePanel" hidden aria-label="Настройки тура"><h2>Ваш интерьер</h2><button id="upgradeClose">Закрыть</button><label>Перейти в комнату<select id="roomSelect"><option value="">Выберите комнату</option></select></label><label>Стены<select id="wallFinish"><option value="1,1,1">Тёплый белый</option><option value=".78,.87,.74">Шалфей</option><option value=".86,.75,.66">Песочный</option></select></label><label>Дерево<select id="woodFinish"><option value="1,1,1">Натуральное</option><option value=".65,.53,.44">Тёмный орех</option><option value="1.15,1.12,1.05">Светлый дуб</option></select></label><label>Ткань<select id="fabricFinish"><option value="1,1,1">Исходная</option><option value=".66,.79,.69">Оливковая</option><option value=".82,.59,.47">Терракота</option></select></label><label>Качество<select id="qualitySelect"><option value="auto">Авто</option><option value="low">Экономное</option><option value="high">Высокое</option></select></label><button id="interactMode" aria-pressed="false">Объекты: выключено</button><p>В режиме объектов нажмите на фасад шкафа или на светильник. Фасады открываются на петлях.</p><button id="measureMode" aria-pressed="false">Размеры: выключено</button><p>Нажмите на мебель для габаритов или выберите две точки пола для ширины прохода. Размеры ориентировочные.</p><button id="presentation">Презентация с автотуром</button><button id="saveFrame">Сохранить кадр PNG</button></section><button id="leavePresent" hidden>Завершить показ</button><output id="measureReadout" hidden></output>`);
-const originalPigment=rooms.map(o=>o.geometry.attributes.pigment.array.slice());
 const finishes={wall:[1,1,1],wood:[1,1,1],fabric:[1,1,1]};
-function recolor(){rooms.forEach((o,j)=>{const a=o.geometry.attributes.pigment,b=originalPigment[j];for(let i=0;i<a.count;i++){const type=b[i*4+3],f=type===12?finishes.wall:[0,1,10].includes(type)?finishes.wood:type===4?finishes.fabric:[1,1,1];for(let k=0;k<3;k++)a.array[i*4+k]=b[i*4+k]*f[k]}a.needsUpdate=true});interactiveMeshes.forEach(o=>{if(!o.userData.original)o.userData.original=o.material.color.clone();o.material.color.copy(o.userData.original).multiply(new T.Color(...finishes.wood))});dirty=1}
+function recolor(){
+ for(const o of [...rooms,...interactiveMeshes]){
+  const a=o.geometry.attributes.pigment,b=o.userData.pigment||=a.array.slice();
+  for(let i=0;i<a.count;i++){
+   const type=b[i*4+3],f=type===14?finishes.wall:[0,1,10].includes(type)?finishes.wood:type===4?finishes.fabric:[1,1,1];
+   for(let k=0;k<3;k++)a.array[i*4+k]=b[i*4+k]*f[k];
+  }
+  a.needsUpdate=true;
+ }
+ dirty=1;
+}
 for(const [id,key] of [['wallFinish','wall'],['woodFinish','wood'],['fabricFinish','fabric']])$(id).onchange=e=>{finishes[key]=e.target.value.split(',').map(Number);recolor()};
 $('upgradeToggle').onclick=()=>{$('upgradePanel').hidden=!$('upgradePanel').hidden;$('upgradeToggle').setAttribute('aria-expanded',!$('upgradePanel').hidden);keys.clear()};$('upgradeClose').onclick=()=>{$('upgradePanel').hidden=true;$('upgradeToggle').setAttribute('aria-expanded','false')};
 poses.forEach(([name],i)=>$('roomSelect').add(new Option(name,i)));$('roomSelect').onchange=e=>{if(e.target.value!=='')jump(+e.target.value)};
@@ -879,14 +900,20 @@ $('qualitySelect').onchange=e=>{window.tourQuality=e.target.value;atlas.anisotro
 let objectMode=false,measureMode=false,measureStart=null;
 for(const [id,name] of [['interactMode','Объекты'],['measureMode','Размеры']])$(id).onclick=()=>{if(id==='interactMode'){objectMode=!objectMode;measureMode=false}else{measureMode=!measureMode;objectMode=false}measureStart=null;for(const [key,on,label] of [['interactMode',objectMode,'Объекты'],['measureMode',measureMode,'Размеры']]){$(key).setAttribute('aria-pressed',on);$(key).textContent=label+': '+(on?'включено':'выключено')}hint(name+' · нажмите на объект')};
 const doorMeshes=[];
+// Doors have no baked light of their own: borrow the average of the walls around them.
+function wallLight(x,z){
+ const {position:p,pigment,illum}=rooms[0].geometry.attributes,sum=[0,0,0,0];let n=0;
+ for(let i=0;i<p.count;i++)if(pigment.array[i*4+3]===14&&p.getY(i)<112&&Math.hypot(p.getX(i)-x,p.getZ(i)-z)<45){n++;for(let q=0;q<4;q++)sum[q]+=illum.array[i*4+q]}
+ return sum.map(v=>Math.round(v/Math.max(1,n)));
+}
 for(const [x,z,X,Z] of [[226,420,265,420],[379,420,419,420],[232,483,270,483],[379,483,417,483],[465,551,504,551],[728,488,728,527]]){
  const width=Math.hypot(X-x,Z-z),hinge=new T.Group();hinge.position.set(x,0,z);const base=-Math.atan2(Z-z,X-x);hinge.rotation.y=base+Math.PI/2;
- const leaf=new T.Mesh(new T.BoxGeometry(width,112,1.8),new T.MeshStandardMaterial({color:0x9b7654,roughness:.48}));leaf.position.set(width/2,56,0);leaf.userData={label:'Дверь',door:true,open:true,hinge,base};hinge.add(leaf);scene.add(hinge);doorMeshes.push(leaf);interactiveMeshes.push(leaf);
+ const light=wallLight((x+X)/2,(z+Z)/2),leaf=movingPart(new T.BoxGeometry(width,112,1.8),[.608,.463,.329,10],(i,q)=>light[q]);leaf.position.set(width/2,56,0);leaf.userData={label:'Дверь',door:true,open:true,hinge,base};hinge.add(leaf);scene.add(hinge);doorMeshes.push(leaf);interactiveMeshes.push(leaf);
 }
 const fixtureMeshes=[];
 fixtureData.forEach(([x,y,z,power,radius])=>{if(y<100)return;const mesh=new T.Mesh(new T.SphereGeometry(3,10,8),new T.MeshStandardMaterial({color:0xffe6bc,emissive:0xffc777,emissiveIntensity:.3}));mesh.position.set(x,y,z);mesh.userData={label:'Светильник',on:true};const light=new T.PointLight(0xffcf99,0,radius);mesh.add(light);scene.add(mesh);fixtureMeshes.push(mesh)});
 const previousTap=tap;
-tap=function(e){if(!objectMode&&!measureMode)return previousTap(e);poseCamera();const ray=new T.Raycaster();(topView?overCam:camera).updateMatrixWorld(true);ray.setFromCamera(new T.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),topView?overCam:camera);const hit=ray.intersectObjects([...fixtureMeshes,...interactiveMeshes,...rooms],false)[0];if(!hit)return;
+tap=function(e){if(!objectMode&&!measureMode)return previousTap(e);poseCamera();const ray=new T.Raycaster();(topView?overCam:camera).updateMatrixWorld(true);ray.setFromCamera(new T.Vector2(e.clientX/innerWidth*2-1,1-e.clientY/innerHeight*2),topView?overCam:camera);const hit=ray.intersectObjects([...fixtureMeshes,...interactiveMeshes,...rooms.filter(o=>o.visible)],false)[0];if(!hit)return;
  if(objectMode){if(fixtureMeshes.includes(hit.object)){const o=hit.object;o.userData.on=!o.userData.on;o.material.emissiveIntensity=o.userData.on?.8:0;o.children[0].intensity=o.userData.on?2:0;dirty=1;hint(o.userData.on?'Светильник включён':'Светильник выключен');return}if(interactiveMeshes.includes(hit.object)){const o=hit.object;if(o.userData.cabinetPivot){const pivot=o.userData.cabinetPivot;pivot.userData.open=!pivot.userData.open;animateFurniture(pivot,pivot.userData.open?-Math.PI*.48:0);dirty=1;hint(pivot.userData.open?'Фасад открыт':'Фасад закрыт');return}o.userData.open=!o.userData.open;if(o.userData.door){animateFurniture(o.userData.hinge,o.userData.base+(o.userData.open?Math.PI/2:0));dirty=1;hint(o.userData.open?'Дверь открыта':'Дверь закрыта');return}const c=o.userData.center;const size=o.geometry.boundingBox.getSize(new T.Vector3());const axis=size.x<size.z?'x':'z';o.position[axis]=o.userData.open?(axis==='x'?-12:12):0;dirty=1;hint(o.userData.open?'Фасад открыт':'Фасад закрыт')}else hint('Выберите дверь, фасад или светильник');return}
  if(hit.face&&Math.abs(hit.face.normal.y)<.8){
  let size;
@@ -897,7 +924,7 @@ tap=function(e){if(!objectMode&&!measureMode)return previousTap(e);poseCamera();
  const point=ray.ray.intersectPlane(new T.Plane(new T.Vector3(0,1,0),0),new T.Vector3());if(!point)return;
  if(!measureStart){measureStart=point.clone();$('measureReadout').hidden=false;$('measureReadout').textContent='Выберите вторую точку пола · размеры концептуальные'}else{const meters=measureStart.distanceTo(point)*3/138;$('measureReadout').textContent='Расстояние: '+meters.toFixed(2)+' м · ориентировочно';measureStart=null}
 };
-$('presentation').onclick=()=>{document.body.classList.add('present');$('leavePresent').hidden=false;play()};$('leavePresent').onclick=()=>{document.body.classList.remove('present');$('leavePresent').hidden=true;halt()};addEventListener('keydown',e=>{if(e.code==='Escape'){$('leavePresent').click();$('measureReadout').hidden=true}});
+$('presentation').onclick=()=>{document.body.classList.add('present');$('leavePresent').hidden=false;if(!playing)play()};$('leavePresent').onclick=()=>{document.body.classList.remove('present');$('leavePresent').hidden=true;halt()};addEventListener('keydown',e=>{if(e.code==='Escape'){$('leavePresent').click();$('measureReadout').hidden=true}});
 $('saveFrame').onclick=()=>{poseCamera();renderer.render(scene,topView?overCam:camera);const a=document.createElement('a');a.download='Квартира-'+Date.now()+'.png';a.href=renderer.domElement.toDataURL('image/png');a.click()};
 
 const originalFree=free;
